@@ -133,6 +133,9 @@ pub enum ClientMessage {
     /// 取全局中英模式：激活、得到焦点时各一次，前台、没在组句时再定时问（别的应用或悬浮状态条可能切过）。
     /// 回 [`super::ServerMessage::ModeSync`]；有 DLL 来取也说明青简是当前输入法。
     SyncMode {
+        // Optional: omitted by old clients. 0 denotes the built-in glyph.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        indicator_version: Option<u32>,
         /// 会话标识。
         session: SessionId,
     },
@@ -175,7 +178,7 @@ impl ClientMessage {
             | Self::HideCandidates { session }
             | Self::CandidateHit { session, .. }
             | Self::ModeChanged { session, .. }
-            | Self::SyncMode { session }
+            | Self::SyncMode { session, .. }
             | Self::ImeSwitched { session }
             | Self::Indicator { session, .. }
             | Self::CloseSession { session } => session,

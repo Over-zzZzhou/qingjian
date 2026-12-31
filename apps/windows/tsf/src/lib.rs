@@ -6,6 +6,10 @@
 //! - [`client`]：引擎层，连 Server 的管道客户端，平台无关部分可脱离 Windows 端到端测。
 //! - `com`（`cfg(windows)`）：COM 入口、TSF 接口实现、编辑会话 / 组句、云联想轮询、自注册。
 
+std::thread_local! {
+    pub(crate) static ICONS: std::cell::RefCell<(u32, Vec<u32>)> =
+        const { std::cell::RefCell::new((0, Vec::new())) };
+}
 pub mod client;
 #[cfg(windows)]
 mod com;

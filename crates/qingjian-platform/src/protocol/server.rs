@@ -323,6 +323,9 @@ pub enum ServerMessage {
     /// 对一次 [`super::ClientMessage::SyncMode`] 的答复：当前的全局中英模式，
     /// 外加当前的按键行为设置（每一拍都带，DLL 那边热加载就靠它）。
     ModeSync {
+        // Some((id,None)) means cache hit, or reset when id == 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        indicator_icons: Option<(u32, Option<Vec<u32>>)>,
         /// 会话标识。
         session: SessionId,
 

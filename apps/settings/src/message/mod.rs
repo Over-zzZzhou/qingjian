@@ -124,6 +124,8 @@ pub enum Message {
     Undo,
     /// 选文件导入 `.qjt` / `.zip` 主题包。
     ImportTheme,
+    #[cfg(windows)]
+    LocalIndicator(crate::indicator::Action),
     /// 在线主题的浏览、下载、移除。
     Theme(ThemeMessage),
     /// 选文件导入设置（短语、密钥、状态条位置不动）。

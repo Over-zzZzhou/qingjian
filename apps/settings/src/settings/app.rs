@@ -227,6 +227,16 @@ impl App for Settings {
                 _ => {}
             },
             Message::ImportTheme => self.import_theme(),
+            #[cfg(windows)]
+            Message::LocalIndicator(action) => {
+                let editor = self.indicators.get_or_init(crate::indicator::Editor::load);
+                let result = editor.update(action);
+                self.notice = match result {
+                    Ok("") => None,
+                    Ok(text) => Some(("local_icons", text.to_owned())),
+                    Err(e) => Some(("local_icons", format!("图标设置失败，{e}"))),
+                };
+            }
             Message::Theme(message) => self.theme_message(message),
             Message::ImportConfig => self.import_config(),
             Message::ExportConfig => self.export_config(),

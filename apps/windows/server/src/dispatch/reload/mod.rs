@@ -22,7 +22,7 @@ pub(super) const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// 检查更新的结果文件名，在用户数据目录下（见 `qingjian-update::UpdateState`）。
 const UPDATE_STATE_FILE: &str = "update.json";
-use super::{Router, RouterConfig};
+use super::{Router, RouterConfig, local_icons};
 use crate::assembly;
 
 fn mtime(path: &Path) -> Option<SystemTime> {
@@ -169,6 +169,7 @@ impl Router {
             return;
         }
         reload.last_check = Instant::now();
+        local_icons::poll(&mut self.icon_stamp, &mut self.indicator_icons);
         self.engine.refresh_learning();
         if let Some(updates) = &reload.updates {
             updates.poll(&reload.update);

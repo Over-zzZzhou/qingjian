@@ -7,6 +7,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod docs;
+#[cfg(windows)]
+mod indicator;
 mod i18n;
 mod jobs;
 mod library;

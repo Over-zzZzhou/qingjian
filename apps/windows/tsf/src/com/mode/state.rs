@@ -30,6 +30,7 @@ pub(crate) struct ModeState {
 
     /// 上次看到的任务栏深浅（`true` 浅色），还没看过是 `None`；变了要让系统重取图标，见 [`Self::follow_taskbar_theme`]。
     light_taskbar: Cell<Option<bool>>,
+    icon_id: Cell<u32>,
 
     /// 系统登记进来的语言栏更新回调；由 [`super::ModeButton`] 的 `ITfSource` 登记 / 撤销。
     pub(super) sink: RefCell<Option<ITfLangBarItemSink>>,
@@ -45,6 +46,7 @@ impl ModeState {
             switch_keys: Cell::new(SwitchKeys::default()),
             third: Cell::new(ThirdInputMethod::Off),
             light_taskbar: Cell::new(None),
+            icon_id: Cell::new(0),
             sink: RefCell::new(None),
         })
     }
@@ -145,10 +147,11 @@ impl ModeState {
     /// DLL 又没有顶层窗口收不到 `WM_SETTINGCHANGE`，所以由轮询定时器在前台时顺带看一眼。
     pub(crate) fn follow_taskbar_theme(&self) {
         let light = taskbar_is_light();
+        let id = crate::ICONS.with(|v| v.borrow().0);
         if self
             .light_taskbar
             .replace(Some(light))
-            .is_some_and(|seen| seen != light)
+            .is_some_and(|seen| seen != light) | (self.icon_id.replace(id) != id)
         {
             self.notify();
         }

@@ -13,7 +13,7 @@ mod layered;
 mod painter;
 mod panel;
 mod status;
-mod taskbar_icon;
+pub(crate) mod taskbar_icon;
 mod window_class;
 
 use std::cell::RefCell;

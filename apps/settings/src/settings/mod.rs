@@ -104,6 +104,8 @@ pub struct Settings {
     pub config_error: Option<String>,
 
     /// 做完一件事的那句话和它显示在哪一行下面（[`Action::slot`]、`"cloud"`），点了别的就收掉。
+    #[cfg(windows)]
+    pub(crate) indicators: std::cell::OnceCell<crate::indicator::Editor>,
     pub notice: Option<(&'static str, String)>,
 
     /// 输入框的编辑状态；回车或离开时才存进配置。
@@ -352,6 +354,8 @@ impl Settings {
             fonts: None,
             armed: None,
             notice: None,
+            #[cfg(windows)]
+            indicators: Default::default(),
             sources_open: false,
             expanded: Vec::new(),
             fields: HashMap::new(),

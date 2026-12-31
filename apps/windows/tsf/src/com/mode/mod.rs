@@ -5,7 +5,7 @@
 //! 见 <https://learn.microsoft.com/windows/win32/tsf/predefined-compartments>；模式本身与语言栏按钮在 [`state`] / [`button`]。
 
 mod button;
-mod icon;
+pub(crate) mod icon;
 pub(crate) mod sink;
 mod state;
 

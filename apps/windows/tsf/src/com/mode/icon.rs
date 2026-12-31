@@ -49,11 +49,25 @@ impl Glyph {
 }
 
 pub(super) fn make(glyph: Glyph) -> Result<HICON> {
+    let light = taskbar_is_light();
     let index = pick_size();
+    let slot = glyph as usize + if light { 4 } else { 0 };
+    let start = 1 + slot * 2256 + [0, 256, 656, 1232][index];
+    let end = start + SIZES[index] * SIZES[index];
+    let pixels = crate::ICONS.with(|v| {
+        let cache = v.borrow();
+        if cache.1.first().is_some_and(|bits| *bits & (1 << slot) != 0) {
+            cache.1.get(start..end).map(<[u32]>::to_vec)
+        } else { None }
+    });
+    make_at(glyph, index, pixels.as_deref().unwrap_or_default(), light)
+}
+
+fn make_at(glyph: Glyph, index: usize, custom: &[u32], light: bool) -> Result<HICON> {
     let size = SIZES[index];
     let mask = glyph.masks()[index];
     debug_assert_eq!(mask.len(), size * size);
-    let ink: u32 = if taskbar_is_light() { 0x00 } else { 0xFF };
+    let ink: u32 = if light { 0x00 } else { 0xFF };
     let side = size as i32;
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -76,6 +90,9 @@ pub(super) fn make(glyph: Glyph) -> Result<HICON> {
             let alpha = u32::from(alpha);
             let channel = ink * alpha / 255;
             *pixel = (alpha << 24) | (channel << 16) | (channel << 8) | channel;
+        }
+        if custom.len() == pixels.len() {
+            pixels.copy_from_slice(custom);
         }
         // 掩码全 0，透明靠色图的 alpha。
         let mono = CreateBitmap(side, side, 1, 1, None);
