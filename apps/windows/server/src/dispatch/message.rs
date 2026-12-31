@@ -118,10 +118,14 @@ impl Router {
                 self.handle_mode_changed(session, english, vietnamese);
                 None
             }
-            ClientMessage::SyncMode { session } => {
+            ClientMessage::SyncMode { session, indicator_version } => {
                 self.activate_mode(session);
                 self.handle_ime_active();
                 Some(ServerMessage::ModeSync {
+                    indicator_icons: indicator_version.map(|have| {
+                        let (id, pixels) = &self.indicator_icons;
+                        (*id, (*id != 0 && *id != have).then(|| pixels.clone()))
+                    }),
                     session,
                     english: Some(self.english),
                     vietnamese: Some(self.vietnamese_mode),

@@ -1,5 +1,7 @@
 //! 「外观」页：预览卡，外观（外观、主题），排布（排布、拼音显示位置），文字（渲染引擎），候选与译文各自的字体、字号、粗细，动效。
 
+#[cfg(windows)]
+mod indicators;
 pub mod text;
 pub mod themes;
 
@@ -61,6 +63,8 @@ pub fn appearance(ui: &mut Ui<Message>, page: &Page) -> Result<Vec<NodeId>, Rend
         .control(import_button)
         .build(ui, theme)?;
     out.push(group(ui, theme, &[appearance, themes, more, import])?);
+    #[cfg(windows)]
+    indicators::build(ui, page, &mut out)?;
     super::more_themes::dialogs(ui, page)?;
 
     let layout = choice(

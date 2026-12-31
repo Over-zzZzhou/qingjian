@@ -11,11 +11,15 @@ const ICON_DARK_TASKBAR: &[u8] = include_bytes!("../../../tsf/resources/qingjian
 const ICON_LIGHT_TASKBAR: &[u8] = include_bytes!("../../../tsf/resources/qingjian-mono-light.ico");
 
 /// 文件已是当前深浅那版就不动；没注册过（文件不在）也不建，免得卸载后留下孤儿文件。
-pub(super) fn sync() {
+pub(crate) fn sync() {
     let Some(path) = path() else {
         return;
     };
-    let wanted = if taskbar_is_light() {
+    let light = taskbar_is_light();
+    let custom = crate::dispatch::local_icons::brand(light);
+    let wanted = if let Some(bytes) = custom.as_deref() {
+        bytes
+    } else if light {
         ICON_LIGHT_TASKBAR
     } else {
         ICON_DARK_TASKBAR

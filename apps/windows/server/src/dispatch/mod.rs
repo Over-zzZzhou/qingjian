@@ -3,6 +3,7 @@
 //! 候选窗口输出在 `candidates`，状态条在 `status`，翻译选中文字在 `translate`，配置热加载在 `reload`，
 //! 本地整句模型在 `rescore`，形码码表在 `code`，符号面板在 `panel`。
 
+pub(crate) mod local_icons;
 mod candidates;
 pub mod clipboard_source;
 mod composed;
@@ -53,6 +54,8 @@ use self::translate::Translation;
 
 /// 同一时刻只有一个应用有键盘焦点，所以一个 Engine 持当前组句；焦点切到别的会话时先清掉上一个的残留。
 pub struct Router {
+    icon_stamp: Option<std::time::SystemTime>,
+    indicator_icons: (u32, Vec<u32>),
     /// 输入内核，进程内唯一。
     engine: Engine,
 
@@ -194,6 +197,8 @@ impl Router {
         let english = config.english_mode && config.default_english;
         engine.set_pair_punctuation(config.pair_punctuation, config.english_pair_punctuation);
         Self {
+            icon_stamp: None,
+            indicator_icons: (0, Vec::new()),
             engine,
             config: RouterConfig {
                 page_size: config.page_size.max(1),

@@ -181,21 +181,29 @@ impl<S: Read + Write> EngineClient<S> {
 
     /// 问 Server 有没有待处理的目标模式，顺路取回最新的按键行为设置（每一拍都带）。
     pub fn sync_mode(&mut self) -> Result<ModeSyncReply, ClientError> {
+        let have = crate::ICONS.with(|v| v.borrow().0);
         match self.call(&ClientMessage::SyncMode {
+            indicator_version: Some(have),
             session: self.session,
         })? {
             ServerMessage::ModeSync {
+                indicator_icons,
                 english,
                 vietnamese,
                 input,
                 indicator,
                 ..
-            } => Ok(ModeSyncReply {
-                english,
-                vietnamese,
-                input,
-                indicator,
-            }),
+            } => {
+                crate::ICONS.with(|v| {
+                    let mut cache = v.borrow_mut();
+                    match indicator_icons {
+                        Some((id, Some(pixels))) if id != 0 && pixels.len() == 18049 => *cache = (id, pixels),
+                        Some((id, None)) if id == have => (),
+                        _ => *cache = (0, Vec::new()),
+                    }
+                });
+                Ok(ModeSyncReply { english, vietnamese, input, indicator })
+            }
             _ => Err(ClientError::Unexpected("expected mode sync")),
         }
     }

@@ -4504,8 +4504,10 @@ version = "0.4.3-dev"
 dependencies = [
  "bamboo-slip",
  "bamboo-slip-i18n",
+ "base64 0.22.1",
  "cosmic-text",
  "dotenvy",
+ "image",
  "jiff",
  "qingjian-clipboard",
  "qingjian-core",
@@ -4527,6 +4529,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "windows",
+ "windows-sys 0.61.2",
  "winresource",
  "zip",
 ]
