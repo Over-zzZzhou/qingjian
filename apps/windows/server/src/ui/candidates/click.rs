@@ -1,7 +1,5 @@
-//! 候选窗口的点击：只有候选与译词那几块收鼠标（`WM_NCHITTEST` 回 `HTCLIENT`），其余地方回 `HTTRANSPARENT`
-//! 穿到下面的应用，主题伸出窗口的装饰、投影都不挡；按下不激活窗口，点中的目标经回调交给 Router。
-//! GDI 画法没有点击区域，整窗穿透。右键候选要菜单，菜单里点中的项也经这个回调交回。
-//! 主题里的翻页箭头点了翻页；滚轮在候选上滚动也翻页（系统缺省把滚轮发给光标下的窗口，候选窗不用抢焦点）。
+//! 内容区响应单击和拖动，主题装饰与阴影穿透。轻点候选仍选词，拖动时不提交。
+//! 右键菜单和滚轮翻页沿用原来的回调。
 
 use std::cell::RefCell;
 
@@ -57,6 +55,14 @@ pub(super) fn set_hits(hits: Vec<HitRegion>, origin: (i32, i32)) {
     });
 }
 
+pub(super) fn move_origin(origin: (i32, i32)) {
+    CLICKS.with(|c| {
+        if let Some(state) = c.borrow_mut().as_mut() {
+            state.origin = origin;
+        }
+    });
+}
+
 /// 屏幕上这一点落在哪个目标上。
 fn target_at(x: i32, y: i32) -> Option<HitTarget> {
     CLICKS.with(|clicks| {
@@ -75,7 +81,7 @@ fn target_at(x: i32, y: i32) -> Option<HitTarget> {
 pub(super) fn hit_test(lparam: LPARAM) -> LRESULT {
     let x = (lparam.0 & 0xFFFF) as i16 as i32;
     let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-    if target_at(x, y).is_some() {
+    if super::drag::contains(x, y) || target_at(x, y).is_some() {
         LRESULT(HTCLIENT as isize)
     } else {
         LRESULT(HTTRANSPARENT as isize)
@@ -86,7 +92,7 @@ pub(super) fn mouse_activate() -> LRESULT {
     LRESULT(MA_NOACTIVATE as isize)
 }
 
-/// `WM_LBUTTONDOWN`：按当前光标的屏幕位置认目标，交给回调。
+/// 未达到拖动阈值时，按当前光标的屏幕位置认目标，交给回调。
 pub(super) fn button_down() {
     let mut point = POINT::default();
     if unsafe { GetCursorPos(&mut point) }.is_err() {

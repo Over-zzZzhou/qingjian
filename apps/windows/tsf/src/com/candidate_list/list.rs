@@ -11,8 +11,10 @@ use qingjian_platform::protocol::Frame;
 use super::CandidateElement;
 use crate::com::log::log;
 
-/// 按 TSF 约定，组句开始时 `BeginUIElement`，应用回 `bShow = FALSE` 就是它自己画候选：
-/// 这时不向 Server 报光标位置，Server 没有位置就不画候选窗。
+// Personal build: keep publishing candidate data, but do not suppress Qingjian's window.
+const FORCE_SELF_DRAW: bool = true;
+
+/// 继续维护 TSF 候选元素，显示策略独立于宿主的读取行为。
 #[derive(Default)]
 pub(crate) struct CandidateList {
     /// 激活时从线程管理器取，停用时放掉。
@@ -29,7 +31,7 @@ impl CandidateList {
 
     /// 应用说它自己画候选。
     pub(crate) fn app_draws(&self) -> bool {
-        self.current
+        !FORCE_SELF_DRAW && self.current
             .borrow()
             .as_ref()
             .is_some_and(|(element, _)| !element.shown())
@@ -69,7 +71,11 @@ impl CandidateList {
                 }
                 element.set_shown(show.as_bool());
                 if !show.as_bool() {
-                    log("应用自己画候选（UI-less），Server 不画候选窗");
+                    log(if FORCE_SELF_DRAW {
+                        "UI-less: forced Qingjian candidate rendering"
+                    } else {
+                        "UI-less: host controls candidate rendering"
+                    });
                 }
                 *self.current.borrow_mut() = Some((element, id));
                 id

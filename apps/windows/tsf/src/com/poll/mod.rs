@@ -26,7 +26,7 @@ use qingjian_platform::protocol::Frame;
 
 use self::context::PollContext;
 use super::composition::{Shared, preedit_string};
-use super::edit::{mouse_screen_rect, request_anchor_retry, request_update};
+use super::edit::{request_anchor_retry, request_update};
 use super::log::log;
 use super::service::SharedClient;
 use super::window_class::WindowClass;
@@ -191,9 +191,8 @@ fn retry_anchor(context: &PollContext) {
         return;
     };
     if !context.shared.count_anchor_retry() {
-        // 补报用尽仍没量到：报一次鼠标位置兜最后一次，避免这一段始终没有候选窗。
+        // The window is already visible. Never move it because a retry timer expired.
         context.shared.set_anchor_retry(false);
-        report_mouse_anchor(context);
         return;
     }
     if let Err(error) = request_anchor_retry(
@@ -204,24 +203,6 @@ fn retry_anchor(context: &PollContext) {
     ) {
         log(&format!("补报候选位置被拒: {error}"));
         context.shared.set_anchor_retry(false);
-    }
-}
-
-/// 补报用尽仍量不到可信矩形：报一次鼠标位置，至少让候选窗出现在最近一次鼠标处
-/// （只有这类宿主才走这条路）。进程内候选窗已经画着的不报：报了 Server 会再摆出一扇。
-fn report_mouse_anchor(context: &PollContext) {
-    if context.shared.remote_active() {
-        return;
-    }
-    let Ok(mut guard) = context.engine.try_borrow_mut() else {
-        return;
-    };
-    let Some(client) = guard.as_mut() else {
-        return;
-    };
-    log("anchor retries exhausted, falling back to the mouse");
-    if let Err(error) = client.position_candidates(mouse_screen_rect()) {
-        log(&format!("reporting the candidate position failed: {error}"));
     }
 }
 

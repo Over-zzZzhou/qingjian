@@ -18,6 +18,8 @@ pub mod logs;
 #[cfg(windows)]
 pub mod monitor;
 #[cfg(windows)]
+pub mod candidate_drag;
+#[cfg(windows)]
 pub mod pipe;
 pub mod placement;
 pub mod pronunciations;

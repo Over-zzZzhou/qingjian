@@ -12,6 +12,7 @@
 //! 这一层只管「窗口」：命中区的点击回 Server（[`CandidateHit`]），选词仍走 Server 那条链路。
 
 pub(crate) mod paint;
+use qingjian_platform::candidate_drag as drag;
 
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
@@ -284,6 +285,8 @@ impl CandidateWindow {
             self.hide();
             return;
         }
+        let pin = drag::begin_frame(self.hwnd);
+        let anchor = drag::dpi_anchor(anchor, pin);
         let dpi = monitor::dpi_near(POINT {
             x: anchor.left,
             y: anchor.top,
@@ -303,12 +306,12 @@ impl CandidateWindow {
         };
         // 内容区外没有投影
         let placed = monitor::place_beside_caret(anchor, size, (0, 0));
-        let origin = placed.rect.origin_px();
+        let origin = drag::place(placed.rect.origin_px(), pin, size, (0, 0));
 
         // 「竖排在光标上方时倒着排」：第一项贴着光标。倒排不改尺寸，量完再定。
         let vertical = self.view.borrow().layout == LayoutMode::Vertical;
         self.view.borrow_mut().reversed =
-            self.style.borrow().reverse_above && vertical && placed.above;
+            pin.is_none() && self.style.borrow().reverse_above && vertical && placed.above;
 
         let first = !self.visible.get();
         let started = std::time::Instant::now();
@@ -341,6 +344,7 @@ impl CandidateWindow {
 
     /// 收起窗口（组句结束 / 换回普通宿主 / 贴图失败）。
     pub(crate) fn hide(&self) {
+        drag::cancel(self.hwnd);
         if !self.visible.get() {
             return;
         }
@@ -459,6 +463,7 @@ impl CandidateWindow {
 
 impl Drop for CandidateWindow {
     fn drop(&mut self) {
+        drag::cancel(self.hwnd);
         CLICKS.with(|clicks| *clicks.borrow_mut() = None);
         let _ = unsafe { DestroyWindow(self.hwnd) };
     }
@@ -521,30 +526,55 @@ fn send_hit(hit: CandidateHit) {
     });
 }
 
+fn move_origin(origin: (i32, i32)) {
+    CLICKS.with(|clicks| {
+        if let Some(state) = clicks.borrow_mut().as_mut() {
+            state.origin = origin;
+        }
+    });
+}
+
+fn select_under_pointer() {
+    let mut point = POINT::default();
+    if unsafe { GetCursorPos(&mut point) }.is_ok()
+        && let Some(target) = target_at(point)
+    {
+        match target {
+            paint::HitTarget::Candidate(offset) => {
+                send_hit(CandidateHit::Candidate(offset));
+            }
+            paint::HitTarget::Translation { candidate, sense } => {
+                send_hit(CandidateHit::Translation { candidate, sense });
+            }
+        }
+    }
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_NCHITTEST => {
-            if target_at(lparam_point(lparam)).is_some() {
+            let point = lparam_point(lparam);
+            if drag::contains(point.x, point.y) || target_at(point).is_some() {
                 LRESULT(HTCLIENT as isize)
             } else {
                 LRESULT(HTTRANSPARENT as isize)
             }
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN => {
+            drag::down(hwnd, select_under_pointer);
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
-            let mut point = POINT::default();
-            if unsafe { GetCursorPos(&mut point) }.is_ok()
-                && let Some(target) = target_at(point)
-            {
-                match target {
-                    paint::HitTarget::Candidate(offset) => {
-                        send_hit(CandidateHit::Candidate(offset));
-                    }
-                    paint::HitTarget::Translation { candidate, sense } => {
-                        send_hit(CandidateHit::Translation { candidate, sense });
-                    }
-                }
-            }
+            drag::tick(hwnd, true, select_under_pointer, move_origin);
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_TIMER if wparam.0 == drag::TIMER => {
+            drag::tick(hwnd, false, select_under_pointer, move_origin);
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_CANCELMODE => {
+            drag::cancel(hwnd);
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {

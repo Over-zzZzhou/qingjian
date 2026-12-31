@@ -3,6 +3,7 @@
 //! 配色 / 字体在 [`theme`]。绘制内容在 [`RenderData`]，一行的展示形态在 [`row`]。设计语言对齐 macOS 端。
 
 pub(super) mod click;
+use qingjian_platform::candidate_drag as drag;
 mod key_hint;
 mod menu;
 mod render_data;
@@ -91,9 +92,6 @@ pub(crate) struct CandidateWindow {
     /// 青简渲染器；`None` 走 GDI。
     painter: SharedPainter,
 
-    /// 最近一次贴图时窗口左上角的屏幕坐标；动画帧贴在同一处。
-    position: Cell<(i32, i32)>,
-
     /// 主题写了 `material` 时垫在底下的系统亚克力。
     backdrop: Backdrop,
 
@@ -121,7 +119,7 @@ impl CandidateWindow {
         let dpi = unsafe { GetDpiForSystem() }.max(96);
         let dark = resolve_dark(Appearance::default());
         let data = RefCell::new(RenderData::empty(Rc::new(Theme::new(dpi, dark))));
-        // NOACTIVATE：显示时不抢应用焦点。鼠标只在候选与译词上收，其余穿透（见 [`click`]）。
+        // NOACTIVATE：显示时不抢应用焦点。内容区可拖动，投影仍穿透（见 [`click`]）。
         click::install(on_click);
         if let Err(error) = menu::install() {
             tracing::error!(%error, "建右键菜单窗口失败，右键候选不出菜单");
@@ -154,7 +152,6 @@ impl CandidateWindow {
             reversed: Cell::new(false),
             shared_reversed,
             painter,
-            position: Cell::new((0, 0)),
             backdrop: Backdrop::new(hwnd),
             key_hint_window,
             key_hint: RefCell::new(None),
@@ -184,11 +181,13 @@ impl CandidateWindow {
     /// 按光标矩形定位并显示：贴光标下方（放不下放上方），四周留出阴影。
     pub(crate) fn show(&self, anchor: RECT) {
         menu::close();
+        let pin = drag::begin_frame(self.hwnd);
+        let anchor = drag::dpi_anchor(anchor, pin);
         self.sync_theme(anchor);
         // 倒着排不改大小，按画出来的大小定位就知道该不该倒；只有换了边才重画
         let guess = self.reversed.get();
         let rendered = self.render(guess).and_then(|rendered| {
-            let reversed = self.reverses_above(&rendered, anchor);
+            let reversed = pin.is_none() && self.reverses_above(&rendered, anchor);
             self.set_reversed(reversed);
             if reversed == guess {
                 Some(rendered)
@@ -208,14 +207,16 @@ impl CandidateWindow {
                 }
                 let overhang = rendered.visible_overhang();
                 let overhang = (overhang.0 as i32, overhang.1 as i32);
-                let (content_x, content_y) = monitor::place_beside_caret(anchor, content, overhang)
+                let auto = monitor::place_beside_caret(anchor, content, overhang)
                     .rect
                     .origin_px();
+                let (content_x, content_y) = drag::place(
+                    auto, pin, content, (rendered.content_x as i32, rendered.content_y as i32),
+                );
                 let position = (
                     content_x - rendered.content_x as i32,
                     content_y - rendered.content_y as i32,
                 );
-                self.position.set(position);
                 self.schedule(rendered.next_frame);
                 click::set_hits(rendered.hits.clone(), (content_x, content_y));
                 // 先垫材质再贴图：反过来的话刚换到玻璃主题那一帧会闪一下没底色的字
@@ -233,7 +234,7 @@ impl CandidateWindow {
                 self.set_reversed(false);
                 click::set_hits(Vec::new(), (0, 0));
                 self.backdrop.update(None, self.dark.get());
-                self.show_gdi(anchor).map(|()| None)
+                self.show_gdi(anchor, pin).map(|()| None)
             }
         };
         match updated {
@@ -311,16 +312,17 @@ impl CandidateWindow {
     }
 
     /// GDI 画法：量尺寸、定位、合成。
-    fn show_gdi(&self, anchor: RECT) -> Result<()> {
+    fn show_gdi(&self, anchor: RECT, pin: Option<(i32, i32)>) -> Result<()> {
         let margin = layered::shadow_margin(self.dpi.get());
         let content = self.preferred_size();
         if content.0 <= 0 || content.1 <= 0 {
             return Err(Error::from(E_INVALIDARG));
         }
         // GDI 画法的投影顶影为 0，只有底边那一圈要避
-        let (content_x, content_y) = monitor::place_beside_caret(anchor, content, (0, margin))
+        let auto = monitor::place_beside_caret(anchor, content, (0, margin))
             .rect
             .origin_px();
+        let (content_x, content_y) = drag::place(auto, pin, content, (margin, margin));
         let data = self.data.borrow();
         layered::composite(
             self.hwnd,
@@ -356,6 +358,7 @@ impl CandidateWindow {
     }
 
     pub(crate) fn hide(&self) {
+        drag::cancel(self.hwnd);
         menu::close();
         self.set_reversed(false);
         let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
@@ -385,7 +388,7 @@ impl CandidateWindow {
             self.stop_animation();
             return;
         };
-        let _ = layered::present(self.hwnd, &rendered.pixmap, self.position.get());
+        let _ = layered::present(self.hwnd, &rendered.pixmap, drag::bitmap_origin());
         self.schedule(rendered.next_frame);
     }
 
@@ -460,6 +463,7 @@ impl CandidateWindow {
 
 impl Drop for CandidateWindow {
     fn drop(&mut self) {
+        drag::cancel(self.hwnd);
         menu::close();
         let _ = unsafe { DestroyWindow(self.hwnd) };
     }
@@ -471,7 +475,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_NCHITTEST => click::hit_test(lparam),
         WM_MOUSEACTIVATE => click::mouse_activate(),
         WM_LBUTTONDOWN => {
-            click::button_down();
+            drag::down(hwnd, click::button_down);
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP => {
+            drag::tick(hwnd, true, click::button_down, click::move_origin);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == drag::TIMER => {
+            drag::tick(hwnd, false, click::button_down, click::move_origin);
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_CANCELMODE => {
+            drag::cancel(hwnd);
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {

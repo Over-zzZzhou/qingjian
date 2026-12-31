@@ -13,7 +13,7 @@
 //!
 //! 微信 4.x 对「非空范围」的 GetTextExt 只回终点处 1 像素残片（首键却给整行高，实测
 //! (…,1062,…,1082) 对 (…,1063,…,1064)），锚点因此逐键跳、贴下方还盖住输入行——组句
-//! 一律折叠到起点再量（对齐 weasel），残片按上次的正常行高补回整行。
+//! 个人版优先量折叠终点，量不到再取起点，残片按上次的正常行高补回整行。
 
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -26,7 +26,7 @@ use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::TextServices::{
-    ITfContext, ITfRange, TF_ANCHOR_START, TF_DEFAULT_SELECTION, TF_SELECTION,
+    ITfContext, ITfRange, TF_ANCHOR_END, TF_ANCHOR_START, TF_DEFAULT_SELECTION, TF_SELECTION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GUITHREADINFO, GetCursorPos, GetGUIThreadInfo, GetWindowThreadProcessId,
@@ -49,15 +49,29 @@ pub(crate) fn measured_rect(context: &ITfContext, ec: u32, range: &ITfRange) -> 
     // 先过形状判据，再补行高：AutoCAD 首键的 `(2559,1399,2560,1399)` 宽 1、高 0，绕过下面
     // `is_empty_rect` 的「宽高都不为正」；若先补行高，它会被补成 1 像素宽、一行高的竖条，
     // 之后无法与真光标区分（#167）。
-    let (mut rect, source) = collapsed_rect(context, ec, range)
+    // Cache only the collapsed end. Prefer a real rectangle or explicit IMM placement.
+    let mut point = None;
+    let measured = collapsed_rect(context, ec, range, true, Some(&mut point))
         .filter(|rect| has_layout(*rect))
-        .map(|rect| (rect, "起点"))
+        .map(|rect| (rect, "插入点"))
         .or_else(|| {
-            range_rect(context, ec, range)
+            collapsed_rect(context, ec, range, false, None)
+                .filter(|rect| has_layout(*rect))
+                .map(|rect| (rect, "起点"))
+        })
+        .or_else(|| {
+            range_rect(context, ec, range, None)
                 .filter(|rect| has_layout(*rect))
                 .map(|rect| (rect, "整段"))
         })
-        .or_else(|| gui_caret_rect(context).map(|rect| (rect, "光标")))?;
+        .or_else(|| gui_caret_rect(context)
+            .filter(|r| !placeholder(*r) && has_layout(*r)).map(|rect| (rect, "光标")))
+        .or_else(|| imm_anchor(context).map(|rect| (rect, "IMM32")));
+    if measured.is_none() && let Some(rect) = point {
+        // A synthetic height must never overwrite the last real line height.
+        return Some(to_screen(rect));
+    }
+    let (mut rect, source) = measured?;
     let repaired = repair_degenerate(&mut rect);
     log_anchor(source, rect, repaired);
     Some(to_screen(rect))
@@ -102,13 +116,13 @@ pub(crate) fn pick_anchor(
     }
 }
 
-/// 组句**起点**的矩形：克隆范围折叠到起点再量。组句期间起点不动，锚点逐键稳定；
+/// 克隆后折叠到指定端点，不移动实际选区。
 /// 微信对空范围（光标点）的 GetTextExt 正常，正好绕开非空范围的残片实现（小狼毫
 /// Composition.cpp 同款策略）。克隆再折叠，不动组句本体的范围。
-fn collapsed_rect(context: &ITfContext, ec: u32, range: &ITfRange) -> Option<RECT> {
+fn collapsed_rect(context: &ITfContext, ec: u32, range: &ITfRange, end: bool, point: Option<&mut Option<RECT>>) -> Option<RECT> {
     let clone = unsafe { range.Clone() }.ok()?;
-    unsafe { clone.Collapse(ec, TF_ANCHOR_START) }.ok()?;
-    range_rect(context, ec, &clone)
+    unsafe { clone.Collapse(ec, if end { TF_ANCHOR_END } else { TF_ANCHOR_START }) }.ok()?;
+    range_rect(context, ec, &clone, point)
 }
 
 /// 插入点（没有选区时是光标，有选区时是选区）的屏幕矩形，量不到为 `None`。「只在候选窗口」模式应用里不放 marked text，
@@ -119,7 +133,9 @@ pub(crate) fn caret_rect(context: &ITfContext, ec: u32) -> Option<ScreenRect> {
     {
         return Some(rect);
     }
-    let mut rect = gui_caret_rect(context)?;
+    let Some(mut rect) = gui_caret_rect(context).filter(|r| !placeholder(*r) && has_layout(*r)) else {
+        return imm_anchor(context).map(to_screen);
+    };
     let repaired = repair_degenerate(&mut rect);
     log_anchor("光标", rect, repaired);
     Some(to_screen(rect))
@@ -186,7 +202,32 @@ fn repair_degenerate(rect: &mut RECT) -> bool {
     false
 }
 
-fn range_rect(context: &ITfContext, ec: u32, range: &ITfRange) -> Option<RECT> {
+fn point_line(raw:RECT, client:RECT, clipped:bool)->Option<RECT>{
+    let (x,y)=(raw.left,raw.top);
+    if clipped || x!=raw.right || y!=raw.bottom || (x==0 && y==0)
+       || x<=client.left || x>=client.right || y<=client.top || y>=client.bottom {
+        return None;
+    }
+    let dx=x.saturating_sub(client.left);
+    let dy=y.saturating_sub(client.top);
+    if (dx<=8 && dy<=8) || (client.right.saturating_sub(x)<=2 && client.bottom.saturating_sub(y)<=2) {
+        return None;
+    }
+    Some(RECT{left:x,right:x,top:y.saturating_sub(16),bottom:y})
+}
+
+fn checked_point(hwnd:HWND,raw:RECT,clipped:bool)->Option<RECT>{
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+    if raw.left!=raw.right || raw.top!=raw.bottom || clipped {return None}
+    let mut c=RECT::default();
+    unsafe{GetClientRect(hwnd,&mut c)}.ok()?;
+    let bounds=map_rect_corners(c,|p|unsafe{ClientToScreen(hwnd,p).as_bool()})?;
+    let line=point_line(raw,bounds,clipped)?;
+    if !rect_on_real_monitor(&raw){return None}
+    Some(to_physical(Some(hwnd),line))
+}
+
+fn range_rect(context: &ITfContext, ec: u32, range: &ITfRange, point:Option<&mut Option<RECT>>) -> Option<RECT> {
     let mut rect = RECT::default();
     let mut clipped = BOOL(0);
     let view = unsafe { context.GetActiveView() }.ok()?;
@@ -206,7 +247,11 @@ fn range_rect(context: &ITfContext, ec: u32, range: &ITfRange) -> Option<RECT> {
     let hwnd = unsafe { view.GetWnd() }
         .ok()
         .filter(|hwnd| !hwnd.is_invalid());
-    if is_empty_rect(&rect) {
+    if let Some(out)=point && is_empty_rect(&rect) {
+        let owner=hwnd.or_else(||gui_thread_info(context).and_then(focus_or_caret_hwnd));
+        *out=owner.and_then(|h|checked_point(h,rect,clipped.as_bool()));
+    }
+    if is_empty_rect(&rect) || placeholder(rect) {
         return None;
     }
     // 不实现真文本 store 的应用（部分全屏游戏）GetTextExt 会「成功」返回屏幕外假矩形
@@ -335,6 +380,134 @@ fn mouse_anchor() -> RECT {
         right: point.x,
         bottom: point.y + 16,
     }
+}
+
+// Some game text stores report a glyph centered *on* the screen origin.
+// Allow legitimate negative multi-monitor coordinates and real top-left carets.
+fn placeholder(r: RECT) -> bool {
+    r.left == 0 && r.top < 0 && r.bottom > 0 && r.top.checked_neg() == Some(r.bottom)
+        && (0..=32).contains(&r.right) && r.bottom <= 24
+}
+
+// A candidate point is a requested popup origin. A composition point is
+// the top of the text line. Neither is necessarily the current caret.
+fn imm_position(client: RECT, candidate: Option<(u32, POINT, RECT)>,
+                composition: Option<(u32, POINT)>) -> Option<(RECT, &'static str)> {
+    use windows::Win32::UI::Input::Ime::{CFS_CANDIDATEPOS,CFS_EXCLUDE,CFS_POINT,CFS_FORCE_POSITION};
+    let valid = |p: POINT| p.x>=0 && p.x<client.right && p.y>=0 && p.y<client.bottom
+        && (p.x>0 || p.y>0);
+    if let Some((style,p,a))=candidate {
+        if style==CFS_EXCLUDE && a.left>=0 && a.right>=a.left && a.right<=client.right
+            && a.top>=0 && a.bottom<=client.bottom && a.bottom>a.top
+            && a.bottom-a.top<=200 && (a.left>0 || a.top>0) {
+            let x=if valid(p) && p.x>=a.left && p.x<=a.right {p.x} else {a.left};
+            if x<client.right {
+                return Some((RECT{left:x,right:x,top:a.top,bottom:a.bottom},"exclude"));
+            }
+        }
+        if matches!(style,CFS_CANDIDATEPOS|CFS_EXCLUDE|CFS_POINT) && valid(p) && p.y>0 {
+            return Some((RECT{left:p.x,right:p.x,top:p.y.saturating_sub(16),bottom:p.y},"candidate"));
+        }
+    }
+    if let Some((CFS_POINT|CFS_FORCE_POSITION,p))=composition {
+        if valid(p) {
+            return Some((RECT{left:p.x,right:p.x,top:p.y,bottom:p.y.saturating_add(16)},"composition"));
+        }
+    }
+    None
+}
+
+fn imm_anchor(context:&ITfContext)->Option<RECT>{
+    let view=unsafe {context.GetActiveView().ok().and_then(|v|v.GetWnd().ok())};
+    let focus=gui_thread_info(context).map(|info|info.hwndFocus);
+    // Prefer the focused window and avoid querying the same input context twice.
+    for hwnd in [focus, view.filter(|h| Some(*h) != focus)].into_iter().flatten() {
+        if hwnd.is_invalid() || unsafe { GetWindowThreadProcessId(hwnd, None) != GetCurrentThreadId() } {
+            continue;
+        }
+        if let Some(rect) = read_imm(hwnd) {
+            return Some(rect);
+        }
+    }
+    None
+}
+
+fn read_imm(hwnd: HWND) -> Option<RECT> {
+    use windows::Win32::UI::Input::Ime::{CANDIDATEFORM,COMPOSITIONFORM,
+        ImmGetCandidateWindow,ImmGetCompositionWindow,ImmGetContext,ImmReleaseContext};
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+    let mut candidate=CANDIDATEFORM::default();
+    let mut comp=COMPOSITIONFORM::default();
+    let mut client=RECT::default();
+    if unsafe{GetClientRect(hwnd,&mut client)}.is_err(){return None;}
+    // Both queries are read-only. Release the context before converting coordinates.
+    let (c,m)=unsafe{
+        let imc=ImmGetContext(hwnd);
+        if imc.is_invalid(){return None}
+        let c=ImmGetCandidateWindow(imc,0,&mut candidate).as_bool();
+        let m=ImmGetCompositionWindow(imc,&mut comp).as_bool();
+        let _=ImmReleaseContext(hwnd,imc);
+        (c,m)
+    };
+    let p=candidate.ptCurrentPos;
+    let q=comp.ptCurrentPos;
+    let a=candidate.rcArea;
+    let cs=candidate.dwStyle;
+    let ms=comp.dwStyle;
+    let selected=imm_position(client,c.then_some((cs,p,a)),m.then_some((ms,q)));
+    let (rect, _) = selected?;
+    let screen=map_rect_corners(rect,|pt|unsafe{ClientToScreen(hwnd,pt).as_bool()})?;
+    let physical=to_physical(Some(hwnd),screen);
+    if placeholder(physical) || !rect_on_real_monitor(&physical) {return None}
+    Some(physical)
+}
+
+#[cfg(test)]
+mod candidate_position_tests {
+    use super::*;
+    use windows::Win32::UI::Input::Ime::{CFS_POINT,CFS_FORCE_POSITION,CFS_CANDIDATEPOS,CFS_EXCLUDE};
+    #[test]
+    fn point_placement_and_rejections(){
+        let view=RECT{left:0,top:0,right:1920,bottom:1080};
+        let at=|x,y| RECT{left:x,right:x,top:y,bottom:y};
+        for x in [45, 53, 66, 74, 85, 98, 106, 101, 111, 119, 130, 143, 156, 154, 175, 186, 197, 208, 218, 226, 237, 241, 251, 262, 270, 283, 296, 304, 315, 325, 336, 349, 357, 368, 379, 387, 400, 411, 409, 417, 427, 435, 448, 459, 467, 470, 467, 478, 491, 499, 502, 510, 523, 534, 542, 552, 549, 557, 570, 578, 581, 589, 599, 632, 640, 653, 664, 668, 674, 682, 695, 703, 714, 724, 732, 743, 756, 764, 775, 788, 796, 807, 820, 828, 839, 849, 857, 870, 878, 889] {
+            let r=point_line(at(x,413),view,false).unwrap();
+            assert_eq!((r.left,r.bottom),(x,413));
+            assert!(has_layout(r));
+        }
+        assert!(point_line(at(45,413),view,true).is_none());
+        for bad in [at(0,0),at(1,1),at(1919,1079),at(-1000,-1000),at(1920,100),
+                    RECT{left:0,top:-8,right:14,bottom:8},RECT{left:200,top:100,right:201,bottom:100}] {
+            assert!(point_line(bad,view,false).is_none());
+        }
+        assert!(point_line(at(-900,413),RECT{left:-1920,right:0,..view},false).is_some());
+    }
+    #[test]
+    fn forms_and_bounds(){
+        let client=RECT{left:0,top:0,right:1280,bottom:720};
+        let p=POINT{x:55,y:100};
+        for style in [CFS_POINT,CFS_FORCE_POSITION] {
+            let (r,name)=imm_position(client,None,Some((style,p))).unwrap();
+            assert_eq!((r.left,r.top,r.bottom,name),(55,100,116,"composition"));
+        }
+        for bad in [POINT::default(),POINT{x:-1,y:1},POINT{x:1280,y:1},POINT{x:2,y:720}] {
+            assert!(imm_position(client,None,Some((CFS_POINT,bad))).is_none());
+        }
+        assert!(imm_position(client,None,Some((0,p))).is_none());
+        let a=RECT{left:45,top:90,right:65,bottom:110};
+        let (r,n)=imm_position(client,Some((CFS_EXCLUDE,p,a)),Some((CFS_POINT,p))).unwrap();
+        assert_eq!((r.left,r.bottom,n),(55,110,"exclude"));
+        assert_eq!(imm_position(client,Some((CFS_CANDIDATEPOS,p,a)),None).unwrap().1,"candidate");
+        assert!(imm_position(client,Some((CFS_EXCLUDE,POINT::default(),client)),None).is_none());
+    }
+}
+
+#[test]
+fn distinguish_game_placeholder_from_real_carets() {
+    let dummy = RECT { left: 0, top: -8, right: 14, bottom: 8 };
+    assert!(placeholder(dummy));
+    assert!(!placeholder(RECT { left: -800, right: -786, ..dummy }));
+    assert!(!placeholder(RECT { top: 0, bottom: 16, ..dummy }));
 }
 
 fn to_screen(rect: RECT) -> ScreenRect {

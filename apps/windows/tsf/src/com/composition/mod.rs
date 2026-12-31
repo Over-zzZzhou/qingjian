@@ -195,7 +195,7 @@ fn report_surrounding(engine: &SharedClient, before: String) {
 /// 置 [`Shared::set_anchor_retry`]，由轮询定时器隔一拍补量——Firefox 的 `TS_E_NOLAYOUT`、
 /// AutoCAD 的屏幕角残片都要等布局算完才有真矩形（#167）。沿用来的位置不写回锚点。
 ///
-/// 应用（全屏游戏）自己画候选时也不报：Server 没收到位置就不画候选窗。
+/// 个人版强制自绘时，即使宿主声明接管也继续上报位置。
 ///
 /// 宿主是系统界面（开始屏幕 / 任务栏搜索 / 商店应用）时改由**本进程**画候选窗：那些宿主的 z-band
 /// 比普通顶层窗高，Server 自绘窗会被盖住，而 DLL 进程里 owner 设成宿主窗口的分层窗跟宿主同带。
@@ -212,12 +212,10 @@ fn report_caret(
         return;
     }
     let measured = match shared.composition() {
-        Some(composition) => {
-            let Ok(range) = (unsafe { composition.GetRange() }) else {
-                return;
-            };
-            measured_rect(context, ec, &range)
-        }
+        Some(composition) => unsafe { composition.GetRange() }
+            .ok()
+            .and_then(|range| measured_rect(context, ec, &range))
+            .or_else(|| caret_rect(context, ec)),
         // 「只在候选窗口」模式应用里不放行内拼音：没有组句范围可量，量插入点。
         None if shared.composing() => caret_rect(context, ec),
         None => return,
@@ -238,19 +236,10 @@ fn report_caret(
             super::log::log("reusing the anchor of this composition");
             shared.set_anchor_retry(true);
         }
-        // 只剩鼠标可退：普通宿主本拍不报位置。首键量不到真矩形的宿主（Firefox 的
-        // `TS_E_NOLAYOUT`、AutoCAD 的屏幕角残片）几十毫秒后即可量到，等补报再画，避免候选窗
-        // 先在鼠标处闪一下再跳回光标（#167）。补报用尽仍失败时由轮询以鼠标位置兜最后一次；
-        // 系统界面宿主的进程内候选窗无法延后创建，仍按原方式先画。
+        // Show immediately. A later valid measurement can still promote the anchor.
         AnchorSource::Mouse => {
             shared.set_anchor_retry(true);
-            if host.is_none() {
-                super::log::log(
-                    "no measured anchor, waiting for the retry before showing candidates",
-                );
-                return;
-            }
-            super::log::log("no measured anchor, drawing at the estimated position or the mouse");
+            super::log::log("candidate fallback: immediate pointer or shell estimate");
         }
     }
     // 系统界面宿主：候选窗在本进程画，不报位置（报了 Server 那扇也是被盖住，白白多一扇窗）。
