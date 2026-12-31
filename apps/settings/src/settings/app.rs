@@ -35,6 +35,10 @@ impl App for Settings {
     }
 
     fn update(&mut self, message: Message) -> bool {
+        // Personal 只显示上游更新。即使收到旧控件的消息，也不启动官方安装流程。
+        if personal_update_blocked(&message) {
+            return false;
+        }
         let armed = self.armed.take();
         let remove_armed = self.remove_armed.take();
         if !matches!(
@@ -664,4 +668,17 @@ impl App for Settings {
     fn spotlight(&self) -> Option<Key> {
         self.search.spotlight.map(|(key, _)| key)
     }
+}
+
+fn personal_update_blocked(message: &Message) -> bool {
+    cfg!(windows) && matches!(message, Message::DownloadUpdate | Message::InstallUpdate)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn personal_update_policy() {
+    assert!(personal_update_blocked(&Message::DownloadUpdate));
+    assert!(personal_update_blocked(&Message::InstallUpdate));
+    assert!(!personal_update_blocked(&Message::CheckUpdate));
+    assert!(!personal_update_blocked(&Message::CancelUpdate));
 }

@@ -41,49 +41,59 @@ pub fn about(ui: &mut Ui<Message>, page: &Page) -> Result<Vec<NodeId>, RenderErr
     let update = &page.settings.config.update;
     let mut out = vec![header(ui, page)?];
 
-    let channel = choice(
-        ui,
-        page,
-        "update-channel",
-        &UpdateChannel::ALL,
-        update.channel,
-        UpdateChannel::label,
-        |value| Message::set("update", "channel", value.key()),
-    )?;
-    let running = page.settings.update.running();
-    let check = Button::new(if running {
-        tr("about.checking")
+    let rows = if cfg!(windows) && qingjian_update::Checker::is_dev_version(crate::jobs::update_check::VERSION) {
+        let details = Button::new("查看上游更新")
+            .build(ui, theme, "personal-releases", Message::OpenLink(UPSTREAM.to_owned()))?;
+        vec![SettingRow::new("个人开发版")
+            .detail("在 GitHub 查看发行记录。此版本不会下载或安装官方更新。")
+            .control(details)
+            .build(ui, theme)?]
     } else {
-        tr("about.check_now")
-    })
-    .disabled(running)
-    .build(ui, theme, "check-update", Message::CheckUpdate)?;
-    let mut rows = vec![
-        toggle_info(
+        let channel = choice(
             ui,
             page,
-            tr("about.auto_check"),
-            Some(tr("about.auto_check_info")),
-            ("update", "check"),
-            update.check,
-            false,
-        )?,
-        SettingRow::new(tr("about.channel"))
-            .info(tr("about.channel_info"))
-            .control(channel)
-            .build(ui, theme)?,
-        with_notice(
-            ui,
-            page,
-            SettingRow::new(tr("about.check_update")).control(check),
-            "update",
-        )?,
-    ];
-    if let Some(found) = page.settings.update.available(update) {
-        rows.push(new_version(ui, page, &found)?);
-    } else if let Some(version) = &page.settings.update_package.updated {
-        rows.push(note(ui, page, None, &updated_text(version))?);
-    }
+            "update-channel",
+            &UpdateChannel::ALL,
+            update.channel,
+            UpdateChannel::label,
+            |value| Message::set("update", "channel", value.key()),
+        )?;
+        let running = page.settings.update.running();
+        let check = Button::new(if running {
+            tr("about.checking")
+        } else {
+            tr("about.check_now")
+        })
+        .disabled(running)
+        .build(ui, theme, "check-update", Message::CheckUpdate)?;
+        let mut rows = vec![
+            toggle_info(
+                ui,
+                page,
+                tr("about.auto_check"),
+                Some(tr("about.auto_check_info")),
+                ("update", "check"),
+                update.check,
+                false,
+            )?,
+            SettingRow::new(tr("about.channel"))
+                .info(tr("about.channel_info"))
+                .control(channel)
+                .build(ui, theme)?,
+            with_notice(
+                ui,
+                page,
+                SettingRow::new(tr("about.check_update")).control(check),
+                "update",
+            )?,
+        ];
+        if let Some(found) = page.settings.update.available(update) {
+            rows.push(new_version(ui, page, &found)?);
+        } else if let Some(version) = &page.settings.update_package.updated {
+            rows.push(note(ui, page, None, &updated_text(version))?);
+        }
+        rows
+    };
     out.push(section_title(ui, theme, tr("about.section_update"))?);
     out.push(group(ui, theme, &rows)?);
 
@@ -160,7 +170,7 @@ fn header(ui: &mut Ui<Message>, page: &Page) -> Result<NodeId, RenderError> {
     let version = ui.scene().node(
         Style::default(),
         Visual::Text {
-            text: tr_args("about.version", &[("version", &version_label())]),
+            text: tr_args("about.version", &[("version", &personal_version(&version_label()))]),
             style: theme.text(theme.small, 400, theme.colors.secondary),
         },
         &[],
@@ -229,6 +239,16 @@ pub fn new_version(
         .map(|note| format!("• {}", short_note(note, NOTE_CHARS)))
         .collect::<Vec<_>>()
         .join("\n");
+    if cfg!(windows) {
+        let details = Button::new("查看上游更新")
+            .primary()
+            .build(ui, theme, "update-details", Message::OpenLink(UPSTREAM.to_owned()))?;
+        let mut row = SettingRow::new(&title).control(details);
+        if !notes.is_empty() {
+            row = row.detail(&notes);
+        }
+        return row.build(ui, theme);
+    }
     let site = Message::Run(Action::OpenDownload);
     // Linux 有几种装法，旧索引没有校验值：这两种只能去下载页
     let package = found.package.as_ref().filter(|_| installer::SUPPORTED);
@@ -366,4 +386,21 @@ fn note(
         Visual::Group,
         &children,
     )
+}
+
+const UPSTREAM: &str = "https://github.com/qingjian-team/qingjian/releases";
+
+fn personal_version(version: &str) -> String {
+    if cfg!(windows) {
+        format!("{version} · Personal v0.6 · 010a850d")
+    } else {
+        version.to_owned()
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn personal_version_and_release_link() {
+    assert_eq!(personal_version("0.4.3-dev"), "0.4.3-dev · Personal v0.6 · 010a850d");
+    assert!(qingjian_download::is_safe_link(UPSTREAM));
 }
